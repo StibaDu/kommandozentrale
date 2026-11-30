@@ -23,6 +23,8 @@ bun run embed        # ca. 15–30 Minuten für 39.288 Karten
 
 Danach genügt `bun run embed`, um nach einem neuen `ingest` nur geänderte Karten nachzuziehen. `bun run embed:status` zeigt den Stand.
 
+Beim Start prüft die App den Scryfall-Bulkstand. Ist er neuer als die lokale Datenbank, importiert sie Karten, Tags, Rulings und Regeln automatisch vor dem Serverstart; ohne neue Scryfall-Version startet sie sofort. Der Vektorindex wird dabei nicht automatisch neu gebaut, dafür bleibt `bun run embed` zuständig.
+
 Beim ersten Öffnen legst du dein Admin-Profil nur mit Anzeigenamen an. Danach werden automatisch Einladungen für **Dennis, Ingo, Bamdad und Nima** erzeugt. Die Codes und QR-Codes findest du unter **Profil → Einladungen**.
 
 Die App bindet standardmäßig an `0.0.0.0` und ist damit im lokalen WLAN erreichbar:

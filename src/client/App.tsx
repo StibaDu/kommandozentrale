@@ -8,6 +8,7 @@ import { DeckChat } from "./DeckChat"
 import { CardPreview } from "./CardPreview"
 import { DeckDoctor } from "./DeckDoctor"
 import { DeckIdeaPreview } from "./DeckIdeaPreview"
+import { DeckListImportModal } from "./DeckListImportModal"
 import { DeckSimulation } from "./DeckSimulation"
 import { DeckHistory } from "./DeckHistory"
 import { DeckLab } from "./DeckLab"
@@ -41,8 +42,9 @@ function deckInitials(name: string): string {
     .join("")
 }
 
-function commanderAsDeckCard(deck: Deck): DeckCard {
+function commanderAsDeckCard(deck: Deck): DeckCard | null {
   const commander = deck.commander
+  if (!commander) return null
   return {
     oracle_id: commander.oracle_id,
     name: commander.name,
@@ -414,8 +416,9 @@ export default function App() {
     void startBuild(id, brief)
   }
 
-  async function createDeck(commanderName: string, autoBuild = false) {
+  async function createDeck(commanderName?: string, autoBuild = false) {
     if (!meta) return
+    const hasCommander = Boolean(commanderName?.trim())
     const runId = activeRunIdRef.current
     stopPolling()
     activeRunIdRef.current = null
@@ -426,7 +429,7 @@ export default function App() {
     let building = false
     try {
       const d = await api.createDeck({
-        commanderName,
+        commanderName: hasCommander ? commanderName : undefined,
         bracket: draftBracket,
         podSize: draftPod,
         settings: deck?.settings ?? draftSettings,
@@ -439,12 +442,14 @@ export default function App() {
       history.replaceState(null, "", `#deck=${d.id}`)
       setBusy(false)
       await refreshDecks()
-      if (autoBuild) {
+      if (autoBuild && hasCommander) {
         building = true
         setNotice("Commander gesetzt. Der Build startet.")
         await startBuild(d.id, d.brief)
-      } else {
+      } else if (hasCommander) {
         setNotice("Commander gesetzt. Prüfe die Vision und starte dann den Build.")
+      } else {
+        setNotice("Deck ohne Commander angelegt. Füge jetzt die Karten hinzu, die du brauchst.")
       }
     } catch (e) {
       setError(String(e))
@@ -571,6 +576,19 @@ export default function App() {
     } catch (e) {
       setError(String(e))
       return false
+    }
+  }
+
+  async function removeCommander() {
+    if (!deck?.commander) return
+    if (!confirm(`Commander ${deck.commander.name} entfernen? Das Deck besteht danach nur noch aus den übrigen Karten und hat keine Farbidentität mehr.`)) return
+    try {
+      const next = await api.removeCommander(deck.id)
+      setDeck(next)
+      setCardModal(null)
+      setNotice("Commander entfernt. Du kannst jetzt frei Karten hinzufügen.")
+    } catch (e) {
+      setError(String(e))
     }
   }
 
@@ -703,7 +721,7 @@ export default function App() {
     setError(null)
     try {
       const saved = await api.saveDeck(deck.id, {
-        name: saveName.trim() || deck.commander_name,
+        name: saveName.trim() || deck.commander_name || deck.name,
         ownerUserId: saveOwner || user?.id,
       })
       setDeck(saved)
@@ -837,7 +855,7 @@ export default function App() {
                 <Icon name="arrow" size={16} /> Commander &amp; Vision
               </button>
             )}
-            {view !== "start" && deck && deckEditable && !busy && (
+            {view !== "start" && deck && deckEditable && !busy && deck.commander && (
               <button
                 type="button"
                 className={cx("button ghost", deck.cards.length === 0 && "is-idle-action")}
@@ -942,6 +960,7 @@ export default function App() {
               }
               onSettingsPage={() => setView("settings")}
               onNew={startNewDeck}
+              onRemoveCommander={removeCommander}
               onDoctorApplied={(next) => {
                 setDeck(next)
                 setDraftBracket(next.bracket)
@@ -966,6 +985,7 @@ export default function App() {
               onBrief={setBrief}
               onPick={createDeck}
               onBuildSuggestion={(name) => void createDeck(name, true)}
+              onBlankDeck={() => void createDeck()}
               onOpen={openDeck}
               onImport={() => setImportOpen(true)}
             />
@@ -1118,6 +1138,7 @@ function StartScreen({
   onBrief,
   onPick,
   onBuildSuggestion,
+  onBlankDeck,
   onOpen,
   onImport,
 }: {
@@ -1133,6 +1154,7 @@ function StartScreen({
   onBrief: (next: string) => void
   onPick: (name: string) => void
   onBuildSuggestion: (name: string) => void
+  onBlankDeck: () => void
   onOpen: (id: string) => void
   onImport: () => void
 }) {
@@ -1378,6 +1400,9 @@ function StartScreen({
             <span>Oder Commander selbst suchen</span>
           </div>
           <SearchBox onPick={onPick} placeholder="Commander suchen, zum Beispiel Uugguu" />
+          <button type="button" className="button ghost start-import" onClick={onBlankDeck}>
+            <Icon name="plus" size={16} /> Deck ohne Commander (nur Karten)
+          </button>
           <p className="field-note start-flow-note">Nach der Auswahl öffnet sich die Werkstatt. Dort prüfst du Vision und Einstellungen und startest den Build.</p>
           <button type="button" className="button ghost start-import" onClick={onImport}>
             <Icon name="upload" size={16} /> Deckliste importieren
@@ -1501,7 +1526,7 @@ function DeckSavePanel({
             value={name}
             maxLength={120}
             onChange={(event) => onName(event.target.value)}
-            placeholder={deck.commander_name}
+            placeholder={deck.commander_name ?? "Deckname"}
           />
         </label>
         <div className="save-field">
@@ -1560,6 +1585,7 @@ function BuilderScreen({
   onExport,
   onSettingsPage,
   onNew,
+  onRemoveCommander,
   onDoctorApplied,
   onNotice,
 }: {
@@ -1595,6 +1621,7 @@ function BuilderScreen({
   onExport: (mode?: "plain" | "arts" | "tsv") => void
   onSettingsPage: () => void
   onNew: () => void
+  onRemoveCommander: () => void
   onDoctorApplied: (deck: Deck) => void
   onNotice: (text: string) => void
 }) {
@@ -1602,7 +1629,16 @@ function BuilderScreen({
   return (
     <div className="builder-grid">
       <aside className="brief">
-        <CommanderCard deck={deck} onNew={onNew} onOpen={() => onCard(commanderAsDeckCard(deck))} />
+        <CommanderCard
+          deck={deck}
+          editable={editable}
+          onNew={onNew}
+          onOpen={() => {
+            const card = commanderAsDeckCard(deck)
+            if (card) onCard(card)
+          }}
+          onRemove={onRemoveCommander}
+        />
         <DeckSavePanel
           deck={deck}
           profiles={profiles}
@@ -1725,16 +1761,46 @@ function BuilderScreen({
         onRemove={onRemove}
         onMove={onMove}
         onSwap={onSwap}
-        onExport={onExport}
-        onDoctorApplied={onDoctorApplied}
-        onNotice={onNotice}
+          onExport={onExport}
+          onDoctorApplied={onDoctorApplied}
+          onRemoveCommander={onRemoveCommander}
+          onNotice={onNotice}
       />
       {!building && <AnalysisRail deck={deck} />}
     </div>
   )
 }
 
-function CommanderCard({ deck, onNew, onOpen }: { deck: Deck; onNew: () => void; onOpen: () => void }) {
+function CommanderCard({
+  deck,
+  editable,
+  onNew,
+  onOpen,
+  onRemove,
+}: {
+  deck: Deck
+  editable: boolean
+  onNew: () => void
+  onOpen: () => void
+  onRemove: () => void
+}) {
+  if (!deck.commander) {
+    return (
+      <section className="commander-card is-empty">
+        <div className="commander-empty">
+          <Icon name="cards" size={24} />
+          <h2>Kein Commander</h2>
+          <p className="muted">Dieses Deck besteht nur aus den Karten, die du selbst hinzufügst. Keine Farbidentität, keine Commander-Pflicht.</p>
+          {editable && (
+            <button type="button" className="button ghost" onClick={onNew}>
+              Commander wählen
+              <Icon name="arrow" size={15} />
+            </button>
+          )}
+        </div>
+      </section>
+    )
+  }
   const art = deck.commander.art_url ?? deck.commander.image_uris?.art_crop ?? deck.commander.image_uris?.normal
   const legal = deck.commander.legalities?.commander
   return (
@@ -1764,10 +1830,17 @@ function CommanderCard({ deck, onNew, onOpen }: { deck: Deck; onNew: () => void;
           <span className="commander-open-hint">Karte &amp; Art öffnen</span>
         </div>
       </div>
-      <button type="button" className="text-link" onClick={onNew}>
-        Anderen Commander wählen
-        <Icon name="arrow" size={15} />
-      </button>
+      {editable && (
+        <div className="commander-actions">
+          <button type="button" className="text-link" onClick={onNew}>
+            Anderen Commander wählen
+            <Icon name="arrow" size={15} />
+          </button>
+          <button type="button" className="text-link is-danger" onClick={onRemove}>
+            Commander entfernen
+          </button>
+        </div>
+      )}
     </section>
   )
 }
@@ -1901,6 +1974,7 @@ function DeckPanel({
   onSwap,
   onExport,
   onDoctorApplied,
+  onRemoveCommander,
   onNotice,
 }: {
   deck: Deck
@@ -1915,10 +1989,12 @@ function DeckPanel({
   onSwap: (addName: string, removeOracleId: string) => Promise<boolean>
   onExport: (mode?: "plain" | "arts" | "tsv") => void
   onDoctorApplied: (deck: Deck) => void
+  onRemoveCommander: () => void
   onNotice: (text: string) => void
 }) {
   const [tab, setTab] = useState<"deck" | "primer" | "combos" | "chat" | "simulation" | "doctor" | "labor" | "history">("deck")
   const [adding, setAdding] = useState(false)
+  const [importListOpen, setImportListOpen] = useState(false)
   const [view, setView] = useState<DeckView>(initialDeckView)
   const [diffBanner, setDiffBanner] = useState(true)
   const [query, setQuery] = useState("")
@@ -1946,6 +2022,9 @@ function DeckPanel({
   useEffect(() => {
     setDiffBanner(true)
   }, [buildRun?.id])
+  useEffect(() => {
+    if (!deck.commander && ["combos", "chat", "simulation", "doctor", "labor"].includes(tab)) setTab("deck")
+  }, [deck.commander, tab])
   useEffect(() => {
     const handler = (event: Event) => {
       const role = (event as CustomEvent<string>).detail
@@ -1989,7 +2068,7 @@ function DeckPanel({
   }, [filteredCards])
   const visibleQuantity = filteredCards.reduce((sum, card) => sum + card.quantity, 0)
   const totalQuantity = deck.cards.reduce((sum, card) => sum + card.quantity, 0)
-  const total = deck.analysis?.total ?? totalQuantity + 1
+  const total = deck.analysis?.total ?? totalQuantity + (deck.commander ? 1 : 0)
   const commanderCard = commanderAsDeckCard(deck)
 
   return (
@@ -2002,7 +2081,7 @@ function DeckPanel({
               "Die Werkstatt arbeitet am nächsten Entwurf."
             ) : (
               <>
-                {total} Karten inklusive Commander, B{deck.bracket}, {deck.pod_size} Spieler
+                {total} Karten{deck.commander ? " inklusive Commander" : ""}, B{deck.bracket}, {deck.pod_size} Spieler
                 {deck.owner_name ? ` · ${deck.owner_name}` : ""}
                 {!editable ? " · Lesemodus" : ""}
               </>
@@ -2017,6 +2096,11 @@ function DeckPanel({
               {editable && (
                 <button type="button" className="button ghost" onClick={() => setAdding((v) => !v)}>
                   <Icon name="plus" size={16} /> Karte
+                </button>
+              )}
+              {editable && (
+                <button type="button" className="button ghost" onClick={() => setImportListOpen(true)}>
+                  <Icon name="upload" size={16} /> Liste
                 </button>
               )}
               <button type="button" className="button ghost" onClick={() => onExport("plain")}>
@@ -2080,7 +2164,7 @@ function DeckPanel({
                 }}
                 placeholder="Karte hinzufügen oder Effekt beschreiben"
                 autoFocus
-                context={{ colorIdentity: deck.commander.color_identity, commanderLegal: true }}
+                context={{ colorIdentity: deck.commander?.color_identity ?? [], commanderLegal: Boolean(deck.commander) }}
               />
             </div>
           )}
@@ -2092,21 +2176,25 @@ function DeckPanel({
         <button type="button" role="tab" aria-selected={tab === "primer"} className={cx("tab", tab === "primer" && "is-active")} onClick={() => setTab("primer")}>
           Primer
         </button>
-        <button type="button" role="tab" aria-selected={tab === "combos"} className={cx("tab", tab === "combos" && "is-active")} onClick={() => setTab("combos")}>
-          Combos
-        </button>
-        <button type="button" role="tab" aria-selected={tab === "chat"} className={cx("tab", tab === "chat" && "is-active")} onClick={() => setTab("chat")}>
-          Chat
-        </button>
-        <button type="button" role="tab" aria-selected={tab === "simulation"} className={cx("tab", tab === "simulation" && "is-active")} onClick={() => setTab("simulation")}>
-          Simulation
-        </button>
-        <button type="button" role="tab" aria-selected={tab === "doctor"} className={cx("tab", tab === "doctor" && "is-active")} onClick={() => setTab("doctor")}>
-          Doctor
-        </button>
-        <button type="button" role="tab" aria-selected={tab === "labor"} className={cx("tab", tab === "labor" && "is-active")} onClick={() => setTab("labor")}>
-          Labor
-        </button>
+        {deck.commander && (
+          <>
+            <button type="button" role="tab" aria-selected={tab === "combos"} className={cx("tab", tab === "combos" && "is-active")} onClick={() => setTab("combos")}>
+              Combos
+            </button>
+            <button type="button" role="tab" aria-selected={tab === "chat"} className={cx("tab", tab === "chat" && "is-active")} onClick={() => setTab("chat")}>
+              Chat
+            </button>
+            <button type="button" role="tab" aria-selected={tab === "simulation"} className={cx("tab", tab === "simulation" && "is-active")} onClick={() => setTab("simulation")}>
+              Simulation
+            </button>
+            <button type="button" role="tab" aria-selected={tab === "doctor"} className={cx("tab", tab === "doctor" && "is-active")} onClick={() => setTab("doctor")}>
+              Doctor
+            </button>
+            <button type="button" role="tab" aria-selected={tab === "labor"} className={cx("tab", tab === "labor" && "is-active")} onClick={() => setTab("labor")}>
+              Labor
+            </button>
+          </>
+        )}
         <button type="button" role="tab" aria-selected={tab === "history"} className={cx("tab", tab === "history" && "is-active")} onClick={() => setTab("history")}>
           Verlauf
         </button>
@@ -2224,21 +2312,24 @@ function DeckPanel({
         <>
         {view === "grid" ? (
           <div className="deck-card-grid-view">
-            <div className="role-group">
-              <div className="role-head">
-                <h3>Command Zone</h3>
-                <span>1</span>
+            {commanderCard && (
+              <div className="role-group">
+                <div className="role-head">
+                  <h3>Command Zone</h3>
+                  <span>1</span>
+                </div>
+                <div className="deck-card-grid">
+                  <DeckTile
+                    card={commanderCard}
+                    commander
+                    editable={editable}
+                    onCard={() => onCard(commanderCard)}
+                    onArt={() => onArt(commanderCard)}
+                    onRemove={editable ? () => void onRemoveCommander() : undefined}
+                  />
+                </div>
               </div>
-              <div className="deck-card-grid">
-                <DeckTile
-                  card={commanderCard}
-                  commander
-                  editable={editable}
-                  onCard={() => onCard(commanderCard)}
-                  onArt={() => onArt(commanderCard)}
-                />
-              </div>
-            </div>
+            )}
 
             {filterActive && groups.length === 0 && (
               <p className="deck-filter-empty">Keine Karte passt zu diesem Filter.</p>
@@ -2268,22 +2359,31 @@ function DeckPanel({
           </div>
         ) : (
           <div className="deck-list">
-            <div className="role-group">
-            <div className="role-head">
-              <h3>Command Zone</h3>
-              <span>1</span>
-            </div>
-            <div className="card-row is-commander">
-              <button type="button" className="card-open" onClick={() => onCard(commanderAsDeckCard(deck))}>
-                <span className="card-line">
-                  <ManaCost cost={deck.commander.mana_cost} />
-                  <span className="card-name">{deck.commander.name}</span>
-                  {deck.commander.is_game_changer && <span className="badge">GC</span>}
-                </span>
-                <span className="card-type">{deck.commander.type_line}</span>
-              </button>
-            </div>
-          </div>
+            {deck.commander && (
+              <div className="role-group">
+                <div className="role-head">
+                  <h3>Command Zone</h3>
+                  <span>1</span>
+                </div>
+                <div className="card-row is-commander">
+                  <button type="button" className="card-open" onClick={() => void onCard(commanderAsDeckCard(deck)!)}>
+                    <span className="card-line">
+                      <ManaCost cost={deck.commander.mana_cost} />
+                      <span className="card-name">{deck.commander.name}</span>
+                      {deck.commander.is_game_changer && <span className="badge">GC</span>}
+                    </span>
+                    <span className="card-type">{deck.commander.type_line}</span>
+                  </button>
+                  {editable && (
+                    <div className="card-tools">
+                      <button type="button" className="icon-button" onClick={onRemoveCommander} aria-label="Commander entfernen" title="Commander entfernen">
+                        <Icon name="trash" size={16} />
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
 
           {filterActive && groups.length === 0 && (
             <p className="deck-filter-empty">Keine Karte passt zu diesem Filter.</p>
@@ -2372,13 +2472,22 @@ function DeckPanel({
       )}
         </>
       )}
+
+      {importListOpen && (
+        <DeckListImportModal
+          deck={deck}
+          onClose={() => setImportListOpen(false)}
+          onImported={onDoctorApplied}
+          onNotice={onNotice}
+        />
+      )}
     </section>
   )
 }
 
 function AnalysisRail({ deck }: { deck: Deck }) {
   const a = deck.analysis
-  if (!a) return <aside className="analysis"><p className="muted">Noch keine Analyse.</p></aside>
+  if (!a) return <aside className="analysis"><p className="muted">Kein Commander: Es gibt keine Commander-Analyse. Füge Karten frei hinzu.</p></aside>
   const requested = deck.bracket
   const audit = a.bracket.bracket
   return (

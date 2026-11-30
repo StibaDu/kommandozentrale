@@ -39,7 +39,7 @@ function seedRules() {
   console.log(`Regeln: ${FORMAT_RULES.length} Formatregeln, ${BRACKETS.length} Brackets`)
 }
 
-async function importCards() {
+async function importCards(): Promise<string> {
   const bulk = await bulkUri("oracle_cards")
   console.log(`Scryfall Bulk: ${bulk.jsonl_download_uri} (${bulk.updated_at})`)
   const gz = await download(bulk.jsonl_download_uri, `${DATA}/oracle_cards.jsonl.gz`)
@@ -57,9 +57,9 @@ async function importCards() {
   `)
   const fts = db.prepare("INSERT INTO card_fts(oracle_id,name,type_line,oracle_text_all) VALUES (?,?,?,?)")
 
-  db.exec("DELETE FROM card_fts; DELETE FROM card;")
   let count = 0
   const tx = db.transaction((rows: string[]) => {
+    db.exec("DELETE FROM card_fts; DELETE FROM card;")
     for (const line of rows) {
       let c: any
       try {
@@ -110,8 +110,8 @@ async function importCards() {
   })
   tx(lines)
   stateSet("cards_imported_at", new Date().toISOString())
-  stateSet("cards_bulk_updated_at", bulk.updated_at)
   console.log(`Karten: ${count} importiert`)
+  return bulk.updated_at
 }
 
 async function importTags() {
@@ -121,9 +121,9 @@ async function importTags() {
   const lines = text.split("\n").filter(Boolean)
   console.log(`Tags: ${lines.length} Tag-Objekte, parsing…`)
   const insert = db.prepare("INSERT OR IGNORE INTO card_tag(oracle_id,tag,weight) VALUES (?,?,?)")
-  db.exec("DELETE FROM card_tag;")
   let count = 0
   const tx = db.transaction((rows: string[]) => {
+    db.exec("DELETE FROM card_tag;")
     for (const line of rows) {
       let t: any
       try {
@@ -165,9 +165,9 @@ async function importRulings() {
   const text = gunzipSync(gz).toString("utf8")
   const lines = text.split("\n").filter(Boolean)
   const insert = db.prepare("INSERT INTO ruling(oracle_id,source,published_at,comment) VALUES (?,?,?,?)")
-  db.exec("DELETE FROM ruling;")
   let count = 0
   const tx = db.transaction((rows: string[]) => {
+    db.exec("DELETE FROM ruling;")
     for (const line of rows) {
       let r: any
       try {
@@ -231,8 +231,8 @@ async function importCR() {
 
   const insert = db.prepare("INSERT OR REPLACE INTO cr_rule(version,number,parent,depth,text,is_example) VALUES (?,?,?,?,?,0)")
   const fts = db.prepare("INSERT INTO cr_fts(version,number,text) VALUES (?,?,?)")
-  db.exec("DELETE FROM cr_fts; DELETE FROM cr_rule;")
   const tx = db.transaction((rows: typeof rules) => {
+    db.exec("DELETE FROM cr_fts; DELETE FROM cr_rule;")
     for (const r of rows) {
       insert.run(version, r.number, r.parent, r.depth, r.text)
       fts.run(version, r.number, r.text)
@@ -253,11 +253,12 @@ async function importCR() {
 async function main() {
   const started = Date.now()
   seedRules()
-  await importCards()
+  const bulkUpdatedAt = await importCards()
   await importTags()
   await markGameChangers()
   await importRulings()
   await importCR()
+  stateSet("cards_bulk_updated_at", bulkUpdatedAt)
   console.log(`Fertig in ${((Date.now() - started) / 1000).toFixed(1)}s`)
   const counts = db
     .query("SELECT (SELECT COUNT(*) FROM card) AS cards, (SELECT COUNT(*) FROM card_tag) AS tags, (SELECT COUNT(*) FROM cr_rule) AS rules, (SELECT COUNT(*) FROM ruling) AS rulings")

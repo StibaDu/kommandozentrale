@@ -89,8 +89,8 @@ export interface Invite {
 export interface DeckSummary {
   id: string
   name: string
-  commander_name: string
-  commander_oracle_id: string
+  commander_name: string | null
+  commander_oracle_id: string | null
   bracket: 3 | 4 | 5
   pod_size: number
   status: string
@@ -188,8 +188,8 @@ export interface DeckChatApplyResult {
 export interface Deck {
   id: string
   name: string
-  commander_oracle_id: string
-  commander_name: string
+  commander_oracle_id: string | null
+  commander_name: string | null
   commander: {
     oracle_id: string
     name: string
@@ -215,7 +215,7 @@ export interface Deck {
     back_printing_id: string | null
     back_art_url: string | null
     back_artist: string | null
-  }
+  } | null
   bracket: 3 | 4 | 5
   pod_size: number
   settings: Record<string, any>
@@ -747,12 +747,13 @@ export const api = {
         body: JSON.stringify(body),
       },
     ),
-  createDeck: (body: { commanderName: string; bracket: 3 | 4 | 5; podSize: number; settings: Record<string, unknown>; brief?: string; name?: string }) =>
+  createDeck: (body: { commanderName?: string; bracket: 3 | 4 | 5; podSize: number; settings: Record<string, unknown>; brief?: string; name?: string }) =>
     req<Deck>("/api/decks", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
     }),
+  removeCommander: (id: string) => req<Deck>(`/api/decks/${id}/commander`, { method: "DELETE" }),
   patchDeck: (id: string, body: Record<string, unknown>) =>
     req<Deck>(`/api/decks/${id}`, {
       method: "PATCH",
@@ -795,6 +796,7 @@ export const api = {
   importDeck: (body: {
     name?: string
     commanderName?: string
+    withoutCommander?: boolean
     list: string
     bracket: 3 | 4 | 5
     podSize: number
@@ -804,6 +806,15 @@ export const api = {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
+    }),
+  importDeckCards: (id: string, list: string) =>
+    req<{
+      deck: Deck
+      report: { added: number; unknown: string[]; skipped: Array<{ name: string; reason: string }>; notes: string[] }
+    }>(`/api/decks/${id}/import-cards`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ list }),
     }),
   printings: (oracleId: string) => req<{ printings: ArtOption[]; error?: string }>(`/api/cards/${oracleId}/printings`),
   mpcfill: (oracleId: string, face?: "front" | "back") =>

@@ -38,8 +38,8 @@ export function HomeScreen({
   const latest = decks[0] ?? null
   const focusedId = deck?.id ?? latest?.id ?? null
   const recent = decks.filter((item) => item.id !== focusedId).slice(0, 5)
-  const cardTotal = deck ? (deck.analysis?.total ?? deck.cards.reduce((sum, card) => sum + card.quantity, 0) + 1) : 0
-  const art = deck?.commander.image_uris?.art_crop ?? deck?.commander.image_uris?.normal ?? null
+  const cardTotal = deck ? (deck.analysis?.total ?? deck.cards.reduce((sum, card) => sum + card.quantity, 0) + (deck.commander ? 1 : 0)) : 0
+  const art = deck?.commander?.image_uris?.art_crop ?? deck?.commander?.image_uris?.normal ?? null
 
   return (
     <div className="home">

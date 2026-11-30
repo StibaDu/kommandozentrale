@@ -28,7 +28,8 @@ const CATEGORIES: Array<{ key: CategoryKey; label: string; hint: string }> = [
   { key: "fast", label: "Fast Mana", hint: "Mehrfachmana für höchstens 2 Mana." },
 ]
 
-function asCommanderCard(deck: Deck): DeckCard {
+function asCommanderCard(deck: Deck): DeckCard | null {
+  if (!deck.commander) return null
   return {
     ...deck.commander,
     role: "commander",
@@ -41,7 +42,8 @@ function asCommanderCard(deck: Deck): DeckCard {
   }
 }
 
-function cardsFor(deck: Deck, key: CategoryKey, commander: DeckCard): DeckCard[] {
+function cardsFor(deck: Deck, key: CategoryKey, commander: DeckCard | null): DeckCard[] {
+  if (!commander) return []
   if (key === "gc") {
     const cards = deck.cards.filter((card) => card.is_game_changer)
     return commander.is_game_changer ? [commander, ...cards] : cards

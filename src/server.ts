@@ -41,6 +41,7 @@ import { buildDeckIdea, type DeckIdea } from "./lib/ideas"
 import { embeddingStatus } from "./lib/embeddings"
 import { buildDeckArtList, buildDeckArtTsv, buildDeckList, deckExportFilename, enrichDeckBacks, loadDeckExport } from "./lib/export"
 import { translateComboTexts, type ComboTextInput } from "./lib/translate"
+import { ensureCardDataFresh } from "./lib/auto-update"
 
 const PORT = Number(process.env.PORT ?? 4173)
 const BRIEF_MAX = 2000
@@ -2004,7 +2005,8 @@ app.get("/api/decks", (c) => {
   const rows = db
     .query(
       `SELECT d.*, u.display_name AS owner_name, u.avatar_color AS owner_color,
-              (SELECT COALESCE(SUM(quantity),0) FROM deck_card dc WHERE dc.deck_id = d.id AND dc.board = 'main') + 1 AS card_count
+              (SELECT COALESCE(SUM(quantity),0) FROM deck_card dc WHERE dc.deck_id = d.id AND dc.board = 'main')
+              + CASE WHEN d.commander_oracle_id IS NOT NULL THEN 1 ELSE 0 END AS card_count
        FROM deck d LEFT JOIN users u ON u.id = d.owner_user_id
        WHERE d.saved_at IS NOT NULL
        ORDER BY d.updated_at DESC`,
@@ -2033,8 +2035,8 @@ app.get("/api/decks", (c) => {
 app.post("/api/decks", async (c) => {
   const body = (await c.req.json()) as any
   const commander = body.commanderName ? cardByName(String(body.commanderName)) : null
-  if (!commander) return c.json({ error: "Commander nicht gefunden." }, 400)
-  if (commander.is_one_win) return c.json({ error: "Der Commander ist eine 1-Win-Karte. 1-Win-Karten sind in dieser Runde ausgeschlossen." }, 400)
+  if (body.commanderName && !commander) return c.json({ error: "Commander nicht gefunden." }, 400)
+  if (commander?.is_one_win) return c.json({ error: "Der Commander ist eine 1-Win-Karte. 1-Win-Karten sind in dieser Runde ausgeschlossen." }, 400)
   const id = crypto.randomUUID()
   const now = new Date().toISOString()
   const bracket = ([3, 4, 5].includes(Number(body.bracket)) ? Number(body.bracket) : 4) as BracketId
@@ -2044,9 +2046,9 @@ app.post("/api/decks", async (c) => {
     "INSERT INTO deck(id,name,commander_oracle_id,commander_name,bracket,pod_size,settings_json,brief,primer,status,created_at,updated_at,owner_user_id,visibility) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
   ).run(
     id,
-    body.name || `${commander.name} – Entwurf`,
-    commander.oracle_id,
-    commander.name,
+    body.name || (commander ? `${commander.name} - Entwurf` : "Kartenstapel - Entwurf"),
+    commander?.oracle_id ?? null,
+    commander?.name ?? null,
     bracket,
     Number(body.podSize ?? 4),
     JSON.stringify(settings),
@@ -2069,20 +2071,25 @@ app.post("/api/decks/import", async (c) => {
   const parsed = parseDeckList(list)
   if (parsed.entries.length === 0) return c.json({ error: "Keine Kartenzeilen erkannt. Unterstützt werden Zeilen wie „1 Sol Ring“ oder „1x Sol Ring“." }, 400)
 
-  const bracket = ([3, 4, 5].includes(Number(body.bracket)) ? Number(body.bracket) : 4) as BracketId
-  const pod = Math.max(3, Math.min(5, Number(body.podSize ?? 5)))
-  const settings = cleanSettings(body.settings)
-  const notes: string[] = []
-  const unknown: string[] = []
-  const skipped: Array<{ name: string; reason: string }> = []
+    const bracket = ([3, 4, 5].includes(Number(body.bracket)) ? Number(body.bracket) : 4) as BracketId
+    const pod = Math.max(3, Math.min(5, Number(body.podSize ?? 5)))
+    const settings = cleanSettings(body.settings)
+    const withoutCommander = Boolean(body.withoutCommander)
+    const notes: string[] = []
+    const unknown: string[] = []
+    const skipped: Array<{ name: string; reason: string }> = []
 
-  let commander: Card | null = body.commanderName ? cardByNameExact(String(body.commanderName)) : null
-  if (body.commanderName && !commander) return c.json({ error: `Commander nicht gefunden: ${body.commanderName}` }, 400)
-  if (!commander && parsed.commanderName) {
-    commander = cardByNameExact(parsed.commanderName)
-    if (!commander) return c.json({ error: `Commander aus der Liste nicht gefunden: ${parsed.commanderName}` }, 400)
-    notes.push(`Commander aus dem Commander-Abschnitt erkannt: ${commander.name}.`)
-  }
+    let commander: Card | null =
+      !withoutCommander && body.commanderName ? cardByNameExact(String(body.commanderName)) : null
+    if (!withoutCommander && body.commanderName && !commander) {
+      return c.json({ error: `Commander nicht gefunden: ${body.commanderName}` }, 400)
+    }
+    if (!withoutCommander && !commander && parsed.commanderName) {
+      commander = cardByNameExact(parsed.commanderName)
+      if (!commander) return c.json({ error: `Commander aus der Liste nicht gefunden: ${parsed.commanderName}` }, 400)
+      notes.push(`Commander aus dem Commander-Abschnitt erkannt: ${commander.name}.`)
+    }
+    if (withoutCommander) notes.push("Ohne Commander importiert; Farbidentität wird nicht geprüft.")
 
   const resolved: Array<{ entry: ParsedEntry; card: Card }> = []
   for (const entry of parsed.entries) {
@@ -2098,28 +2105,32 @@ app.post("/api/decks/import", async (c) => {
     resolved.push({ entry, card })
   }
 
-  if (!commander) {
-    const candidates = resolved.filter(({ card }) => card.is_legendary && (card.is_creature || /can be your commander/i.test(card.oracle_text_all ?? "")))
-    const preferred = candidates.find(({ entry }) => entry.section === "commander")
-    const picked = preferred ?? candidates[0]
-    if (picked) {
-      commander = picked.card
-      notes.push(`Commander automatisch erkannt: ${commander.name}.`)
-      if (candidates.length > 1) notes.push(`Mehrere Commander-Kandidaten gefunden; ${commander.name} wurde genommen. Partner-Decks bitte mit explizitem Commander importieren.`)
+    if (!withoutCommander && !commander) {
+      const candidates = resolved.filter(({ card }) => card.is_legendary && (card.is_creature || /can be your commander/i.test(card.oracle_text_all ?? "")))
+      const preferred = candidates.find(({ entry }) => entry.section === "commander")
+      const picked = preferred ?? candidates[0]
+      if (picked) {
+        commander = picked.card
+        notes.push(`Commander automatisch erkannt: ${commander.name}.`)
+        if (candidates.length > 1) notes.push(`Mehrere Commander-Kandidaten gefunden; ${commander.name} wurde genommen. Partner-Decks bitte mit explizitem Commander importieren.`)
+      }
     }
-  }
 
-  if (!commander) return c.json({ error: "Kein Commander erkannt. Bitte einen Commander angeben.", unknown }, 400)
-  const cmd = commander
-  if (cmd.is_one_win) return c.json({ error: "Der Commander ist eine 1-Win-Karte. 1-Win-Karten sind in dieser Runde ausgeschlossen." }, 400)
-  if (!settings.allowBanned && cmd.legalities.commander === "banned") notes.push("Der Commander steht auf der Banlist; mit 0 Rule ist das nur ein Hinweis.")
-  if (!settings.allowIllegal && cmd.legalities.commander !== "legal") notes.push("Der Commander ist nicht offiziell Commander-legal; mit 0 Rule ist das nur ein Hinweis.")
+    if (!withoutCommander && !commander) return c.json({ error: "Kein Commander erkannt. Bitte einen Commander angeben oder 'Ohne Commander' wählen.", unknown }, 400)
+    const cmd = commander
+    if (cmd?.is_one_win) return c.json({ error: "Der Commander ist eine 1-Win-Karte. 1-Win-Karten sind in dieser Runde ausgeschlossen." }, 400)
+    if (cmd && !settings.allowBanned && cmd.legalities.commander === "banned") notes.push("Der Commander steht auf der Banlist; mit 0 Rule ist das nur ein Hinweis.")
+    if (cmd && !settings.allowIllegal && cmd.legalities.commander !== "legal") notes.push("Der Commander ist nicht offiziell Commander-legal; mit 0 Rule ist das nur ein Hinweis.")
 
   const tagMap = tagsFor(resolved.map(({ card }) => card.oracle_id))
   const byOracle = new Map<string, DeckCard>()
   for (const { entry, card } of resolved) {
-    if (card.oracle_id === cmd.oracle_id) continue
-    if (card.is_one_win) {
+    if (withoutCommander && entry.section === "commander") {
+      skipped.push({ name: card.name, reason: "Commander-Abschnitt (ohne Commander importiert)" })
+      continue
+    }
+    if (cmd && card.oracle_id === cmd.oracle_id) continue
+      if (card.is_one_win) {
       skipped.push({ name: card.name, reason: "1-Win-Karte" })
       continue
     }
@@ -2131,10 +2142,10 @@ app.post("/api/decks/import", async (c) => {
       skipped.push({ name: card.name, reason: "nicht offiziell legal" })
       continue
     }
-    if (!fitsColorIdentity(card, cmd)) {
-      skipped.push({ name: card.name, reason: "Farbidentität" })
-      continue
-    }
+      if (cmd && !fitsColorIdentity(card, cmd)) {
+        skipped.push({ name: card.name, reason: "Farbidentität" })
+        continue
+      }
     const tags = tagMap.get(card.oracle_id) ?? []
     const role = roleFor(card, tags)
     const existing = byOracle.get(card.oracle_id)
@@ -2161,11 +2172,12 @@ app.post("/api/decks/import", async (c) => {
   }
 
   const cards = [...byOracle.values()]
-  if (cards.length === 0) {
-    return c.json({ error: "Keine Karten erkannt. Prüfe die Namen oder den Commander.", report: { unknown, skipped, notes } }, 400)
-  }
+    if (cards.length === 0) {
+      return c.json({ error: "Keine Karten erkannt. Prüfe die Namen oder den Commander.", report: { unknown, skipped, notes } }, 400)
+    }
 
-  const total = cards.reduce((sum, card) => sum + card.quantity, 0) + 1
+    const cardTotal = cards.reduce((sum, card) => sum + card.quantity, 0)
+    const total = cardTotal + (cmd ? 1 : 0)
   if (total > 100) notes.push(`Das Deck hat ${total} Karten. Es wurde nichts automatisch geschnitten; die Analyse zeigt die Überzahl.`)
   if (total < 100) notes.push(`Das Deck hat ${total} Karten. Es fehlen ${100 - total} Karten bis zur vollen Deckgröße.`)
   if (unknown.length === 1) notes.push("1 Kartenname konnte nicht aufgelöst werden und wurde übersprungen.")
@@ -2175,20 +2187,22 @@ app.post("/api/decks/import", async (c) => {
 
   const id = crypto.randomUUID()
   const now = new Date().toISOString()
-  const name = String(body.name ?? "").trim() || `${cmd.name} – Import`
-  const primer = `> Importiert am ${new Date().toLocaleDateString("de-DE")}. Der Primer ist ein Startpunkt; mit „Neu bauen“ übernimmt der Agent.\n\n${primerFallback(cmd, cards, bracket, pod)}`
+  const name = String(body.name ?? "").trim() || `${cmd?.name ?? "Kartenstapel"} – Import`
+  const primer = `> Importiert am ${new Date().toLocaleDateString("de-DE")}. ${
+    cmd ? "Der Primer ist ein Startpunkt; mit „Neu bauen“ übernimmt der Agent." : "Ohne Commander importiert; der Primer ist nur ein Platzhalter."
+  }\n\n${cmd ? primerFallback(cmd, cards, bracket, pod) : "## Kartenstapel\n\nDieses Deck wurde ohne Commander importiert. Die Kartenliste ist der aktuelle Stand."}`
   const status = total === 100 ? "ready" : "draft"
   db.query(
     "INSERT INTO deck(id,name,commander_oracle_id,commander_name,bracket,pod_size,settings_json,primer,status,created_at,updated_at,owner_user_id,visibility) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
-  ).run(id, name, cmd.oracle_id, cmd.name, bracket, pod, JSON.stringify(settings), primer, status, now, now, authUser(c).id, "group")
+  ).run(id, name, cmd?.oracle_id ?? null, cmd?.name ?? null, bracket, pod, JSON.stringify(settings), primer, status, now, now, authUser(c).id, "group")
   saveDeckCards(id, cards)
   const deck = loadDeck(id)
   return c.json({
     deck,
     report: {
       total,
-      imported: total - 1,
-      commander: cmd.name,
+      imported: cardTotal,
+      commander: cmd?.name ?? "Kein Commander",
       unknown,
       skipped,
       notes,
@@ -2505,17 +2519,36 @@ app.post("/api/decks/:id/save", async (c) => {
   return c.json(loadDeck(id))
 })
 
+app.delete("/api/decks/:id/commander", (c) => {
+  const id = c.req.param("id")
+  const deck = loadDeck(id)
+  if (!deck) return c.json({ error: "Deck nicht gefunden." }, 404)
+  if (!canEditDeck(c, id)) return c.json({ error: "Nur der Besitzer darf dieses Deck ändern." }, 403)
+  if (!deck.commander) return c.json(deck)
+  snapshotDeck(id, "Vor Commander-Entfernung")
+  const now = new Date().toISOString()
+  db.query(
+    `UPDATE deck SET commander_oracle_id = NULL, commander_name = NULL, commander_printing_id = NULL,
+       commander_art_url = NULL, commander_artist = NULL, commander_back_printing_id = NULL,
+       commander_back_art_url = NULL, commander_back_artist = NULL, updated_at = ? WHERE id = ?`,
+  ).run(now, id)
+  return c.json(loadDeck(id))
+})
+
 app.post("/api/decks/:id/copy", (c) => {
   const id = c.req.param("id")
   const source = db.query("SELECT * FROM deck WHERE id = ?").get(id) as any
   if (!source) return c.json({ error: "Deck nicht gefunden." }, 404)
-  const sourceCommander = db.query("SELECT is_one_win, color_identity FROM card WHERE oracle_id = ?").get(source.commander_oracle_id) as any
+  const sourceCommander = source.commander_oracle_id
+    ? (db.query("SELECT is_one_win, color_identity FROM card WHERE oracle_id = ?").get(source.commander_oracle_id) as any)
+    : null
   if (sourceCommander?.is_one_win) return c.json({ error: "Der Commander ist eine 1-Win-Karte. 1-Win-Karten sind in dieser Runde ausgeschlossen." }, 400)
-  const sourceIdentity: string[] = JSON.parse(sourceCommander?.color_identity ?? "[]")
-  const identityFilter =
-    sourceIdentity.length > 0
+  const sourceIdentity: string[] = sourceCommander ? JSON.parse(sourceCommander.color_identity ?? "[]") : []
+  const identityFilter = sourceCommander
+    ? sourceIdentity.length > 0
       ? `AND NOT EXISTS (SELECT 1 FROM json_each(c.color_identity) WHERE value NOT IN (${sourceIdentity.map(() => "?").join(",")}))`
       : "AND json_array_length(c.color_identity) = 0"
+    : ""
   const copyId = crypto.randomUUID()
   const now = new Date().toISOString()
   db.query(
@@ -2589,6 +2622,7 @@ app.post("/api/decks/:id/build", async (c) => {
   const deck = db.query("SELECT * FROM deck WHERE id = ?").get(id) as any
   if (!deck) return c.json({ error: "Deck nicht gefunden." }, 404)
   if (!canEditDeck(c, id)) return c.json({ error: "Nur der Besitzer darf dieses Deck bauen." }, 403)
+  if (!deck.commander_oracle_id) return c.json({ error: "Dieses Deck hat keinen Commander. Füge Karten manuell hinzu." }, 400)
   const commander = db.query("SELECT is_one_win FROM card WHERE oracle_id = ?").get(deck.commander_oracle_id) as any
   if (commander?.is_one_win) return c.json({ error: "Der Commander ist eine 1-Win-Karte. 1-Win-Karten sind in dieser Runde ausgeschlossen." }, 400)
   const body = (await c.req.json().catch(() => ({}))) as any
@@ -2647,6 +2681,100 @@ app.post("/api/decks/:id/simulate", (c) => {
   )
   saveSimulationReport(id, deck.updated_at, { ...report, deckUpdatedAt: deck.updated_at })
   return c.json(loadDeck(id))
+})
+
+app.post("/api/decks/:id/import-cards", async (c) => {
+  const id = c.req.param("id")
+  const deck = loadDeck(id)
+  if (!deck) return c.json({ error: "Deck nicht gefunden." }, 404)
+  if (!canEditDeck(c, id)) return c.json({ error: "Nur der Besitzer darf dieses Deck ändern." }, 403)
+  const body = (await c.req.json()) as any
+  const list = String(body.list ?? "")
+  if (!list.trim()) return c.json({ error: "Die Deckliste ist leer." }, 400)
+  const parsed = parseDeckList(list)
+  if (parsed.entries.length === 0) return c.json({ error: "Keine Kartenzeilen erkannt." }, 400)
+  const unknown: string[] = []
+  const skipped: Array<{ name: string; reason: string }> = []
+  const notes: string[] = []
+  const byOracle = new Map(deck.cards.map((card) => [card.oracle_id, { ...card }]))
+  const resolved: Array<{ entry: ParsedEntry; card: Card }> = []
+  for (const entry of parsed.entries) {
+    if (isSkippedSection(entry.section)) {
+      skipped.push({ name: entry.name, reason: `Abschnitt ${entry.section}` })
+      continue
+    }
+    const card = cardByNameExact(entry.name)
+    if (!card) {
+      if (!unknown.includes(entry.name)) unknown.push(entry.name)
+      continue
+    }
+    resolved.push({ entry, card })
+  }
+  const tagMap = tagsFor(resolved.map(({ card }) => card.oracle_id))
+  let added = 0
+  for (const { entry, card } of resolved) {
+    if (!deck.commander && entry.section === "commander") {
+      skipped.push({ name: card.name, reason: "Commander-Abschnitt (Deck ohne Commander)" })
+      continue
+    }
+    if (deck.commander && card.oracle_id === deck.commander.oracle_id) {
+      skipped.push({ name: card.name, reason: "Commander ist bereits im Deck" })
+      continue
+    }
+    if (card.is_one_win) {
+      skipped.push({ name: card.name, reason: "1-Win-Karte" })
+      continue
+    }
+    if (!deck.settings.allowBanned && card.legalities.commander === "banned") {
+      skipped.push({ name: card.name, reason: "gebannt" })
+      continue
+    }
+    if (!deck.settings.allowIllegal && card.legalities.commander !== "legal") {
+      skipped.push({ name: card.name, reason: "nicht offiziell legal" })
+      continue
+    }
+    if (deck.commander && !fitsColorIdentity(card, deck.commander)) {
+      skipped.push({ name: card.name, reason: "Farbidentität" })
+      continue
+    }
+    const existing = byOracle.get(card.oracle_id)
+    if (existing) {
+      existing.quantity += entry.quantity
+      notes.push(`${card.name} war bereits im Deck; Menge auf ${existing.quantity} erhöht.`)
+    } else {
+      const tags = tagMap.get(card.oracle_id) ?? []
+      const role = roleFor(card, tags)
+      byOracle.set(card.oracle_id, {
+        ...card,
+        role,
+        category: role,
+        reason: "Importiert aus Deckliste.",
+        printing_id: null,
+        art_url: null,
+        artist: null,
+        back_printing_id: null,
+        back_art_url: null,
+        back_artist: null,
+        quantity: Math.max(1, entry.quantity),
+        is_commander: false,
+        tags,
+      })
+    }
+    added += entry.quantity
+  }
+  if (added > 0) {
+    saveDeckCards(id, [...byOracle.values()])
+    db.query("UPDATE deck SET updated_at = ?, status = 'draft' WHERE id = ?").run(new Date().toISOString(), id)
+  }
+  return c.json({
+    deck: loadDeck(id),
+    report: {
+      added,
+      unknown,
+      skipped,
+      notes,
+    },
+  })
 })
 
 app.post("/api/decks/:id/cards", async (c) => {
@@ -3750,6 +3878,8 @@ app.get("/", async (c) => c.html(await Bun.file(`${ROOT}/public/index.html`).tex
 app.get("/m", async (c) => c.html(await Bun.file(`${ROOT}/public/mobile.html`).text()))
 app.get("/mobile", (c) => c.redirect("/m"))
 app.use("/*", serveStatic({ root: `${ROOT}/public` }))
+
+await ensureCardDataFresh()
 
 export default {
   port: PORT,

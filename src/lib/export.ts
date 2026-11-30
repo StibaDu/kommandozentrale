@@ -214,7 +214,7 @@ function backCards(deck: ExportDeck): ExportCard[] {
 }
 
 export function buildDeckList(deck: ExportDeck): string {
-  const lines = [`1 ${deck.commander_name}`, ""]
+  const lines = deck.commander && deck.commander_name ? [`1 ${deck.commander_name}`, ""] : []
   for (const card of deck.cards) lines.push(`${card.quantity} ${card.name}`)
   if (deck.maybeboard.length > 0) {
     lines.push("", "// Maybeboard")

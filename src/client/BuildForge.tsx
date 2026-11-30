@@ -88,6 +88,7 @@ function ForgeClock() {
 }
 
 export function BuildForge({ deck, run }: { deck: Deck; run: BuildRun | null }) {
+  if (!deck.commander) return null
   const identity = deck.commander.color_identity ?? []
   const identityLabel = MANA.filter((color) => identity.includes(color)).join("") || "farblos"
   const art = deck.commander.image_uris?.art_crop ?? deck.commander.image_uris?.normal ?? null

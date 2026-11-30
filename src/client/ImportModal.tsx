@@ -20,6 +20,7 @@ export function ImportModal({
 }) {
   const [name, setName] = useState("")
   const [commanderName, setCommanderName] = useState("")
+  const [withoutCommander, setWithoutCommander] = useState(false)
   const [list, setList] = useState("")
   const [localBracket, setLocalBracket] = useState<3 | 4 | 5>(bracket)
   const [localPod, setLocalPod] = useState(pod)
@@ -51,7 +52,8 @@ export function ImportModal({
     try {
       const imported = await api.importDeck({
         name: name.trim() || undefined,
-        commanderName: commanderName.trim() || undefined,
+        commanderName: withoutCommander ? undefined : commanderName.trim() || undefined,
+        withoutCommander,
         list,
         bracket: localBracket,
         podSize: localPod,
@@ -75,7 +77,10 @@ export function ImportModal({
             <span className="import-result-number">{report.total}</span>
             <div>
               <strong>{result.deck.name}</strong>
-              <p className="muted">Commander: {report.commander}. {report.imported} Karten importiert, {report.total} inklusive Commander.</p>
+              <p className="muted">
+                {report.commander === "Kein Commander" ? "Ohne Commander" : `Commander: ${report.commander}`}. {report.imported} Karten
+                importiert, {report.total} {report.commander === "Kein Commander" ? "Karten gesamt." : "inklusive Commander."}
+              </p>
               {!result.deck.saved_at && <p className="field-note">Noch nicht gespeichert. Im Builder wählst du Name und Spielerprofil.</p>}
             </div>
           </div>
@@ -143,7 +148,7 @@ export function ImportModal({
   return (
     <Modal title="Deckliste importieren" onClose={onClose} wide>
       <p className="import-intro">
-        Moxfield, Archidekt oder eine einfache Textliste. Der Commander wird aus dem Commander-Abschnitt erkannt, wenn du ihn nicht oben wählst. Die Hausregeln aus den Einstellungen gelten auch beim Import.
+        Moxfield, Archidekt oder eine einfache Textliste. Der Commander wird aus dem Commander-Abschnitt erkannt, wenn du ihn nicht oben wählst. Ohne Commander wird die Liste als reiner Kartenstapel importiert. Die Hausregeln aus den Einstellungen gelten auch beim Import.
       </p>
 
       <div className="import-grid">
@@ -154,7 +159,9 @@ export function ImportModal({
 
         <div className="import-field">
           <span className="field-label">Commander (optional)</span>
-          {commanderName ? (
+          {withoutCommander ? (
+            <p className="field-note">Wird als Kartenstapel ohne Commander importiert.</p>
+          ) : commanderName ? (
             <div className="import-chip">
               <span>{commanderName}</span>
               <button type="button" className="icon-button" onClick={() => setCommanderName("")} aria-label="Commander entfernen">
@@ -182,6 +189,15 @@ export function ImportModal({
       </div>
 
       <div className="import-settings">
+        <Toggle
+          label="Ohne Commander importieren"
+          hint="Die Liste wird als Kartenstapel angelegt. Keine Commander-Suche, keine Farbidentität."
+          checked={withoutCommander}
+          onChange={(next) => {
+            setWithoutCommander(next)
+            if (next) setCommanderName("")
+          }}
+        />
         <Toggle
           label="0 Rule"
           hint="Illegale Karten und Banlist werden nicht ausgefiltert. Farbidentität wird immer geprüft."

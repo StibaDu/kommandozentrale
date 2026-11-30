@@ -1051,13 +1051,13 @@ function MobileDecks({
         ) : (
           <>
             <section className="mobile-deck-hero">
-              {detail.commander.image_uris?.art_crop && (
+              {detail.commander?.image_uris?.art_crop && (
                 <div className="mobile-deck-art" style={{ backgroundImage: `url(${detail.commander.image_uris.art_crop})` }} />
               )}
               <div className="mobile-deck-hero-copy">
                 <h1 className="mobile-title">{detail.name}</h1>
-                <p>{detail.owner_name ?? "ohne Profil"} · B{detail.bracket} · {detail.commander.name} · {detail.cards.reduce((sum, card) => sum + card.quantity, 0) + 1} Karten</p>
-                <ManaCost cost={detail.commander.mana_cost} />
+                <p>{detail.owner_name ?? "ohne Profil"} · B{detail.bracket} · {detail.commander?.name ?? "ohne Commander"} · {detail.cards.reduce((sum, card) => sum + card.quantity, 0) + (detail.commander ? 1 : 0)} Karten</p>
+                {detail.commander && <ManaCost cost={detail.commander.mana_cost} />}
               </div>
             </section>
 
